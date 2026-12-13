@@ -1,9 +1,0 @@
-{
-  "v6": {
-    "opt": {
-      "filename": "als-2.8.0-opt.wasm",
-      "sha256": "42822b6c6f9cc3171f6f38b03b71e685f764325b2767cc16d9cbe74eed94941f",
-      "sizeBytes": 29022374
-    }
-  }
-}

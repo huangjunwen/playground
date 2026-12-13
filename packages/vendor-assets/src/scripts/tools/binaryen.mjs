@@ -1,8 +1,5 @@
 // binaryen (wasm-opt) toolchain cache + invocation helper.
 //
-// Ensures a pinned binaryen release is downloaded, verified against its
-// official .sha256 sidecar, and extracted under `<cacheDir>/binaryen-<version>/`.
-// Family fetch modules call `runWasmOpt` to invoke the cached binary.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
@@ -11,6 +8,12 @@ import { curl } from './curl.mjs';
 import { sha256File } from './sha.mjs';
 
 const BINARYEN_BASE = 'https://github.com/WebAssembly/binaryen/releases/download';
+
+/** The binaryen release families get unless they name another one. */
+export const DEFAULT_BINARYEN_VERSION = 'version_130';
+
+/** Where the toolchain is cached under the build directory (dot-prefixed so it cannot clash with a family name). */
+const DEFAULT_CACHE_DIR = '.binaryen';
 
 /** Map the current host to the binaryen release asset suffix. */
 function binaryenAsset(version) {
@@ -38,16 +41,16 @@ function binaryenAsset(version) {
 }
 
 /**
- * Ensure the pinned binaryen toolchain is extracted under `<cacheDir>/binaryen-<version>/`.
+ * Ensure the pinned binaryen toolchain is extracted under `.binaryen/binaryen-<version>/`.
  * Downloads the tarball + official .sha256 sidecar, verifies the tarball against
  * the sidecar, extracts (tar creates a binaryen-<version>/ top dir), then removes
  * the tarball/sidecar. Returns the absolute wasm-opt path.
  *
- * @param {string} cacheDir  Directory to cache the toolchain under.
- * @param {string} version   Pinned binaryen release tag (e.g. "version_130").
+ * @param {string} [version] Binaryen release tag (e.g. "version_130").
  * @returns {Promise<string>} Absolute path to the wasm-opt binary.
  */
-export async function ensureBinaryen(cacheDir, version) {
+export async function ensureBinaryen(version = DEFAULT_BINARYEN_VERSION) {
+  const cacheDir = DEFAULT_CACHE_DIR;
   const exe = process.platform === 'win32' ? 'wasm-opt.exe' : 'wasm-opt';
   const extractRoot = resolve(cacheDir, `binaryen-${version}`);
   const wasmOpt = resolve(extractRoot, 'bin', exe);

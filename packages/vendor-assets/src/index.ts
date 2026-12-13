@@ -1,10 +1,10 @@
 /** Public surface of @playground/vendor-assets. */
 
-export type { AssetEntry } from './registry';
 export {
-  getAssetInfo,
+  getAssetEntry,
   listAssets,
   listFamilies,
+  listVersions,
   resolveAssetPath,
   resolveAssetUrl,
 } from './registry';
