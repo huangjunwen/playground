@@ -23,15 +23,14 @@ export {
 } from './fs';
 export { MemoryDirBackend, MemoryFileBackend, MemoryVfs, memoryVfsFactory } from './fs-mem';
 export { createVfs, getVfsFactory, registerVfs, type VfsFactory } from './fs-registry';
-export { type RunConfig, type RunHandle, WasiHost } from './host';
-export { createHostFsServer, HostFs, HostFsMethodNames, type HostFsServerDeps } from './host-fs';
+export { type ExecHandle, WasiHost } from './host';
 export { createWasiImports, ProcExit, type WasiCtx } from './imports';
 export { iovTotal, readFromIovs, writeToIovs } from './iovec';
 export {
   type CreateRpcClientOptions,
   type RpcCallOptions,
   type RpcClient,
-  type RpcMethods,
+  type RpcProtocol,
   type RpcServer,
   type StreamConsumer,
   type StreamProvider,
@@ -46,3 +45,20 @@ export {
   createStreamProvider,
   transfer,
 } from './ipc-mp';
+export {
+  createExecServer,
+  type ExecArgs,
+  ExecClient,
+  type ExecConfig,
+  ExecMethodNames,
+  type ExecOptions,
+  type ExecProtocol,
+  type ExecResult,
+} from './rpc-exec';
+export {
+  createFsServer,
+  FsClient,
+  FsMethodNames,
+  type FsProtocol,
+  type FsServerDeps,
+} from './rpc-fs';

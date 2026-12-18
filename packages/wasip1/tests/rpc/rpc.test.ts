@@ -2,7 +2,7 @@
 // dispose, the transfer() zero-copy marker (both directions), and concurrency.
 
 import { afterEach, expect, test } from 'vitest';
-import type { RpcMethods } from '../../src/ipc';
+import type { RpcProtocol } from '../../src/ipc';
 import { createRpcClient, createRpcServer, transfer } from '../../src/ipc-mp';
 import { buf, bytes, expectedBytes, makeChannel, tick } from '../helpers';
 
@@ -12,10 +12,10 @@ afterEach(() => {
   openPorts.length = 0;
 });
 
-function link(methods: RpcMethods) {
+function link(protocol: RpcProtocol) {
   const [a, b] = makeChannel();
   openPorts.push(a, b);
-  return { client: createRpcClient(a), server: createRpcServer(b, methods) };
+  return { client: createRpcClient(a), server: createRpcServer(b, protocol) };
 }
 
 // ---------- basic round-trip ----------

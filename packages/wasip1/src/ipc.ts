@@ -4,28 +4,31 @@
 
 // ---- RPC ----
 
-export interface RpcCallOptions {
-  /** Per-call timeout in ms; overrides the client default. */
-  timeout?: number;
-}
-
+/** RPC client handle: call a remote method by name; `T` is the result type. */
 export interface RpcClient {
   call<T = unknown>(method: string, args?: unknown[], options?: RpcCallOptions): Promise<T>;
   /** Reject all pending calls and stop listening. */
   dispose(): void;
 }
 
-export interface CreateRpcClientOptions {
-  /** Default per-call timeout in ms. 0 (default) = no timeout. */
-  defaultTimeout?: number;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: RPC dispatch is dynamically typed
-export type RpcMethods = Record<string, (...args: any[]) => unknown>;
-
+/** Serving side handle: the protocol it serves is the object passed to `createRpcServer`. */
 export interface RpcServer {
   /** Stop listening. */
   dispose(): void;
+}
+
+/** A protocol: method implementations as the server writes them (sync or async). */
+// biome-ignore lint/suspicious/noExplicitAny: RPC dispatch is dynamically typed
+export type RpcProtocol = Record<string, (...args: any[]) => unknown>;
+
+export interface RpcCallOptions {
+  /** Per-call timeout in ms; overrides the client default. */
+  timeout?: number;
+}
+
+export interface CreateRpcClientOptions {
+  /** Default per-call timeout in ms. 0 (default) = no timeout. */
+  defaultTimeout?: number;
 }
 
 // ---- Stream ----

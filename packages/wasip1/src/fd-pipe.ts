@@ -3,7 +3,8 @@
 // Sync-vs-async policy (see Fd doc in fd.ts): read/write return a union —
 // bare result when synchronous, Promise when it may suspend. PipeReadFd.read
 // is sync when the consumer has data queued / EOF / errored; it suspends only
-// when the reader actually parks.
+// when the reader actually parks — unless the fd is NONBLOCK, in which case
+// an empty pipe answers EAGAIN instead.
 
 import { EVENTTYPE, FdFlags, Filetype, Result } from './consts';
 import {

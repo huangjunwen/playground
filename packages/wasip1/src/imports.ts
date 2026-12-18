@@ -552,6 +552,13 @@ export function createWasiImports(ctx: WasiCtx) {
       for (let i = 0; i < nsubs; i++)
         subs.push(Subscription.from(mem, subsPtr + i * Subscription.SIZE));
       const lookupFd = (fd: number) => ctx.fdTable.get(fd)?.desc;
+      // Every CLOCK wait goes through setTimeout — including waitMs === 0
+      // (already due), which schedules a macrotask and hits the browser's
+      // nested timer clamp (>= 4 ms).
+      // TODO: try resolving ms === 0 via queueMicrotask (with a bounded
+      // macrotask yield every N polls, so a tight loop of zero-timeout polls
+      // cannot starve incoming macrotasks like stdio MessagePort frames or
+      // FsClient RPCs).
       const sleepFn = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
       const events = await runPoll(subs, lookupFd, sleepFn);
       // Re-snapshot after the await — poll may have yielded to the event loop.

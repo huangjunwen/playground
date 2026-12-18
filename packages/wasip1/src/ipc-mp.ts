@@ -1,120 +1,15 @@
 // MessagePort/Worker implementation of the ipc.ts abstractions (RPC + stream),
-// plus the `transfer()` marker for zero-copy ArrayBuffer moves across postMessage.
+// plus the `transfer()` marker for zero-copy moves across postMessage.
 
 import type {
   CreateRpcClientOptions,
   RpcCallOptions,
   RpcClient,
-  RpcMethods,
+  RpcProtocol,
   RpcServer,
   StreamConsumer,
   StreamProvider,
 } from './ipc';
-
-type Transport = Worker | MessagePort;
-
-// ---- Wire format ----
-
-interface RpcRequest {
-  id: number;
-  method: string;
-  args: unknown[];
-}
-
-interface RpcError {
-  name: string;
-  message: string;
-  /** Structured data preserved across the wire (e.g. { errno: 44 } for FsError). */
-  payload?: unknown;
-}
-
-interface RpcResponse {
-  id: number;
-  ok: boolean;
-  result?: unknown;
-  error?: RpcError;
-}
-
-interface StreamError {
-  kind: 'error';
-  message: string;
-}
-
-interface StreamCancel {
-  kind: 'cancel';
-  reason?: string;
-}
-
-// ---- Transfer marker ----
-
-class Transfer<T extends Transferable> {
-  constructor(readonly value: T) {}
-}
-
-/** Mark a value to be transferred (zero-copy) instead of structured-cloned. */
-export function transfer<T extends Transferable>(value: T): Transfer<T> {
-  return new Transfer(value);
-}
-
-// ---- Helpers ----
-
-/** MessagePort.start() / Worker.start() is a no-op in the browser but required
- *  in Node ≥22 to begin message delivery on a port obtained from a pending
- *  MessageChannel port2 (worker_threads). Call this after addEventListener. */
-function startTransport(transport: Transport): void {
-  const startable = transport as { start?: () => void };
-  if (startable.start) startable.start();
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  if (v === null || typeof v !== 'object') return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
-/** Peel every `Transfer` marker in `node` (in place) and collect payloads into `out`.
- *  A container (object/Map/Set) is structured-cloned, but an ArrayBuffer nested
- *  inside it is still transferred — it appears in the transfer list. */
-function unwrapTransfers(node: unknown, out: Transferable[]): unknown {
-  if (node instanceof Transfer) {
-    out.push(node.value);
-    return node.value;
-  }
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) {
-      node[i] = unwrapTransfers(node[i], out) as unknown;
-    }
-    return node;
-  }
-  if (node instanceof Map) {
-    for (const [key, val] of node) {
-      const unwrapped = unwrapTransfers(val, out);
-      if (unwrapped !== val) node.set(key, unwrapped);
-    }
-    return node;
-  }
-  if (node instanceof Set) {
-    const rebuilt: unknown[] = [];
-    let changed = false;
-    for (const item of node) {
-      const unwrapped = unwrapTransfers(item, out);
-      if (unwrapped !== item) changed = true;
-      rebuilt.push(unwrapped);
-    }
-    if (changed) {
-      node.clear();
-      for (const v of rebuilt) node.add(v);
-    }
-    return node;
-  }
-  if (isPlainObject(node)) {
-    for (const key of Object.keys(node)) {
-      node[key] = unwrapTransfers(node[key], out);
-    }
-    return node;
-  }
-  return node;
-}
 
 // ---- RPC client ----
 
@@ -162,7 +57,7 @@ export function createRpcClient(
     const id = nextId++;
     const reqArgs = args ? [...args] : [];
     const transferList: Transferable[] = [];
-    unwrapTransfers(reqArgs, transferList);
+    collectTransfers(reqArgs, transferList);
     const req: RpcRequest = { id, method, args: reqArgs };
     const p = new Promise<T>((resolve, reject) => {
       const entry: PendingEntry = {
@@ -200,12 +95,12 @@ export function createRpcClient(
 
 // ---- RPC server ----
 
-export function createRpcServer(transport: Transport, methods: RpcMethods): RpcServer {
+export function createRpcServer(transport: Transport, protocol: RpcProtocol): RpcServer {
   const onMessage = (e: MessageEvent): void => {
     const req = e.data as RpcRequest | undefined;
     if (!req || typeof req.id !== 'number' || typeof req.method !== 'string') return;
 
-    const fn = methods[req.method];
+    const fn = protocol[req.method];
     if (typeof fn !== 'function') {
       transport.postMessage({
         id: req.id,
@@ -219,8 +114,8 @@ export function createRpcServer(transport: Transport, methods: RpcMethods): RpcS
       try {
         const raw = await fn(...req.args);
         const transferList: Transferable[] = [];
-        const result = unwrapTransfers(raw, transferList);
-        transport.postMessage({ id: req.id, ok: true, result } as RpcResponse, transferList);
+        collectTransfers(raw, transferList);
+        transport.postMessage({ id: req.id, ok: true, result: raw } as RpcResponse, transferList);
       } catch (err) {
         const error: RpcError =
           err instanceof Error
@@ -308,15 +203,6 @@ export function createStreamProvider(transport: Transport): StreamProvider {
 
 // ---- Stream consumer ----
 
-/** Thrown by StreamConsumer.read() after cancel(): distinguishes an intentional
- *  teardown from a genuine stream error (mirrors the AbortError convention). */
-export class CancelledError extends Error {
-  constructor(reason?: string) {
-    super(reason ? `stream consumer cancelled: ${reason}` : 'stream consumer cancelled');
-    this.name = 'CancelledError';
-  }
-}
-
 // Sends: StreamCancel
 // Receives: ArrayBuffer[] | null(eof) | StreamError
 export function createStreamConsumer(transport: Transport): StreamConsumer {
@@ -385,4 +271,102 @@ export function createStreamConsumer(transport: Transport): StreamConsumer {
       pump();
     },
   };
+}
+
+/** Thrown by StreamConsumer.read() after cancel(): distinguishes an intentional
+ *  teardown from a genuine stream error (mirrors the AbortError convention). */
+export class CancelledError extends Error {
+  constructor(reason?: string) {
+    super(reason ? `stream consumer cancelled: ${reason}` : 'stream consumer cancelled');
+    this.name = 'CancelledError';
+  }
+}
+
+// ---- Transfer marker ----
+
+/** Move `value` into the next RPC message that carries it instead of
+ *  structured-cloning it. Returns the value unchanged, so the call goes exactly
+ *  where the value goes. The mark is spent by the next message that contains
+ *  the value — a later message gets a clone — so mark inline in the argument or
+ *  result being sent, not ahead of time. */
+export function transfer<T extends Transferable>(value: T): T {
+  toBeTransferred.add(value);
+  return value;
+}
+
+// ---- internal ----
+
+type Transport = Worker | MessagePort;
+
+/** Values marked by `transfer()` that no message has carried yet. */
+const toBeTransferred = new WeakSet<object>();
+
+// ---- Wire format ----
+
+interface RpcRequest {
+  id: number;
+  method: string;
+  args: unknown[];
+}
+
+interface RpcError {
+  name: string;
+  message: string;
+  /** Structured data preserved across the wire (e.g. { errno: 44 } for FsError). */
+  payload?: unknown;
+}
+
+interface RpcResponse {
+  id: number;
+  ok: boolean;
+  result?: unknown;
+  error?: RpcError;
+}
+
+interface StreamError {
+  kind: 'error';
+  message: string;
+}
+
+interface StreamCancel {
+  kind: 'cancel';
+  reason?: string;
+}
+
+// ---- Helpers ----
+
+/** MessagePort.start() / Worker.start() is a no-op in the browser but required
+ *  in Node ≥22 to begin message delivery on a port obtained from a pending
+ *  MessageChannel port2 (worker_threads). Call this after addEventListener. */
+function startTransport(transport: Transport): void {
+  const startable = transport as { start?: () => void };
+  if (startable.start) startable.start();
+}
+
+/** Collect every value marked by `transfer()` under `node` into `out`. `node`
+ *  itself is left as is: the structured clone follows the transfer list wherever
+ *  the value sits, so an ArrayBuffer nested inside a container (object/Map/Set)
+ *  is still transferred — it appears in the transfer list. A value is collected
+ *  once per message, however often it occurs under `node`. */
+function collectTransfers(node: unknown, out: Transferable[]): void {
+  if (typeof node !== 'object' || node === null) return;
+  if (toBeTransferred.has(node)) {
+    toBeTransferred.delete(node);
+    out.push(node as Transferable);
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectTransfers(item, out);
+  } else if (node instanceof Map) {
+    for (const val of node.values()) collectTransfers(val, out);
+  } else if (node instanceof Set) {
+    for (const item of node) collectTransfers(item, out);
+  } else if (isPlainObject(node)) {
+    for (const key of Object.keys(node)) collectTransfers(node[key], out);
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== 'object') return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }

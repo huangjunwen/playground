@@ -107,6 +107,8 @@ export async function runPoll(
   const startMs = nowMs();
   const waitMs = computeMinClockMs(subs, startMs);
   const { signals, cancel } = collectFdSignals(subs, lookupFd);
+  // waitMs can be 0 (a CLOCK sub that is already due): sleepFn(0) still
+  // defers a macrotask — see the sleepFn note in imports.ts.
   if (Number.isFinite(waitMs)) signals.push(sleepFn(waitMs));
   if (signals.length === 0) return [];
   try {
