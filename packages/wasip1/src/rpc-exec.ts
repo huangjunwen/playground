@@ -1,14 +1,13 @@
 /// <reference path="./jspi.d.ts" />
-// The exec RPC service: contract, client and server in one module. It is the
-// worker's lifecycle — `init` builds the Vfs from a backend config, `run`
-// executes a wasm program against it. `worker.ts` serves it, `host.ts` calls it.
+// The exec RPC service: contract, client and server in one module. `run`
+// executes a wasm program against the worker's Vfs, which the fs service owns
+// and lends it. `worker.ts` serves it, `host.ts` calls it.
 
-import { FdFlags, Result, Rights } from './consts';
+import { FdFlags, Rights } from './consts';
 import { DirFd } from './fd-dir';
 import { PipeReadFd, PipeWriteFd } from './fd-pipe';
 import { FdTable } from './fd-table';
-import { FsError, type Vfs } from './fs';
-import { createVfs } from './fs-registry';
+import type { Vfs } from './fs';
 import { createWasiImports, ProcExit, type WasiCtx } from './imports';
 import type { RpcClient } from './ipc';
 import { createStreamConsumer, createStreamProvider, transfer } from './ipc-mp';
@@ -17,24 +16,32 @@ import { createStreamConsumer, createStreamProvider, transfer } from './ipc-mp';
 
 /** RPC method names of the exec service; the keys of `ExecProtocol`. */
 export const ExecMethodNames = {
-  INIT: 'init',
   RUN: 'run',
 } as const;
 
 export type ExecProtocol = {
-  /** Build the worker-side Vfs from a backend config. */
-  [ExecMethodNames.INIT](config: Record<string, unknown>): Promise<void>;
-  /** Run a wasm program to completion. */
+  /** Run a wasm program to completion; resolves with how it ended, also when it failed. */
   [ExecMethodNames.RUN](args: ExecArgs): Promise<ExecResult>;
 };
 
-/** How a run ended. */
-export interface ExecResult {
-  /** Exit code passed to `proc_exit`; null when the guest ended without calling it. */
-  code: number | null;
-  /** Why the run ended without `proc_exit` (start-up error, trap); null on a normal exit. */
-  error: string | null;
-}
+/** How a run ended, as the worker reports it: with the `proc_exit` `code` once
+ *  the program ran, otherwise with the `error` that says why there is none.
+ *  Plain data — it crosses the message channel. */
+export type ExecResult =
+  | { code: number; error: null }
+  | { code: null; error: { kind: ExecErrorKind; message: string } };
+
+/** Why a run ended without an exit code. */
+export type ExecErrorKind =
+  /** A run is already in progress; nothing was executed. */
+  | 'busy'
+  /** The program did not reach `proc_exit`: it never started (it could not be fetched,
+   * compiled or instantiated), or it aborted while running
+   * (a wasm trap, an exception from a WASI import). */
+  | 'failed'
+  /** The worker went away before the run ended: terminated by the host, or lost to
+   * an uncaught error. */
+  | 'lost';
 
 /** Optional per-exec switches passed to the worker. */
 export interface ExecOptions {
@@ -66,10 +73,6 @@ export type ExecArgs = Required<ExecConfig> & {
 export class ExecClient {
   constructor(private readonly _rpc: RpcClient) {}
 
-  init(config: Record<string, unknown>): Promise<void> {
-    return this._rpc.call<void>(ExecMethodNames.INIT, [config]);
-  }
-
   /** `run` takes ownership of the stdio ports: a MessagePort cannot be cloned,
    *  only moved, so they are transferred with the call. */
   run(args: ExecArgs): Promise<ExecResult> {
@@ -86,21 +89,23 @@ export class ExecClient {
 
 // ---- Server ----
 
-/** Serve the exec methods. Owns the worker's Vfs (built by `init`) and its
- *  compiled-module cache; `getVfs` lets other services reach that Vfs. */
-export function createExecServer(): { protocol: ExecProtocol; getVfs: () => Vfs } {
+/** What the exec service needs from the rest of the worker. */
+export interface ExecServerDeps {
+  /** The worker's Vfs, built by the fs service's `init`. */
+  getVfs: () => Vfs;
+}
+
+/** Serve the exec method. Owns the compiled-module cache; the Vfs it runs
+ *  programs against comes from `deps`. */
+export function createExecServer(deps: ExecServerDeps): { protocol: ExecProtocol } {
   let busy = false;
-  let vfs: Vfs = null!;
   const moduleCache = new Map<string, WebAssembly.Module>();
 
-  async function init(config: Record<string, unknown>): Promise<void> {
-    vfs = await createVfs(config);
-  }
-
-  // run owns a whole wasm execution; a guest that ends without proc_exit is
+  // run owns a whole wasm execution: whatever stops it before proc_exit is
   // reported through the result, not as a rejection.
   async function run(args: ExecArgs): Promise<ExecResult> {
-    if (busy) throw new FsError(Result.EBUSY);
+    if (busy)
+      return { code: null, error: { kind: 'busy', message: 'a run is already in progress' } };
     busy = true;
     const fdTable = new FdTable();
 
@@ -127,6 +132,7 @@ export function createExecServer(): { protocol: ExecProtocol; getVfs: () => Vfs 
       if (options?.nbStdout) stdoutFd.setFlags(FdFlags.NONBLOCK);
       if (options?.nbStderr) stderrFd.setFlags(FdFlags.NONBLOCK);
 
+      const vfs = deps.getVfs();
       const root = vfs.open('/', {
         create: false,
         exclusive: false,
@@ -151,12 +157,11 @@ export function createExecServer(): { protocol: ExecProtocol; getVfs: () => Vfs 
       instance = await WebAssembly.instantiate(mod, {
         wasi_snapshot_preview1: createWasiImports(ctx),
       });
-
       await WebAssembly.promising(instance.exports._start as () => void)();
       return { code: 0, error: null };
     } catch (e) {
       if (e instanceof ProcExit) return { code: e.code, error: null };
-      return { code: null, error: e instanceof Error ? e.message : String(e) };
+      return { code: null, error: { kind: 'failed', message: messageOf(e) } };
     } finally {
       try {
         fdTable.closeAll();
@@ -168,10 +173,8 @@ export function createExecServer(): { protocol: ExecProtocol; getVfs: () => Vfs 
 
   return {
     protocol: {
-      [ExecMethodNames.INIT]: init,
       [ExecMethodNames.RUN]: run,
     },
-    getVfs: () => vfs,
   };
 }
 
@@ -180,6 +183,10 @@ export function createExecServer(): { protocol: ExecProtocol; getVfs: () => Vfs 
 // The worker is a JSPI environment (it relies on WebAssembly.promising for
 // _start), so wrapSuspending is the real WebAssembly.Suspending.
 const wrapSuspending: WasiCtx['wrapSuspending'] = fn => new WebAssembly.Suspending(fn);
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 async function getModule(
   moduleCache: Map<string, WebAssembly.Module>,

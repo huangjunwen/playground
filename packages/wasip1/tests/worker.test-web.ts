@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { WasiHost } from '../src/host';
+import { ExecError, WasiHost } from '../src/host';
 import type { ExecOptions } from '../src/rpc-exec';
 
 const TIMEOUT = 30_000;
@@ -50,6 +50,14 @@ async function collect(stream: ReadableStream<ArrayBuffer>): Promise<string> {
   return result + decoder.decode(); // flush
 }
 
+/** How reading a stream ended, once nothing more can arrive from the worker. */
+function outcome(stream: ReadableStream<ArrayBuffer>): Promise<string> {
+  return collect(stream).then(
+    text => `closed: ${JSON.stringify(text)}`,
+    (e: Error) => `failed: ${e.message}`,
+  );
+}
+
 describe('worker run()', () => {
   let host: WasiHost;
 
@@ -63,32 +71,72 @@ describe('worker run()', () => {
   });
 
   it(
-    'reports a failed fetch as the run result and releases the worker for the next run',
+    'rejects with the reason when the program cannot be fetched, then releases the worker',
     async () => {
       const missing = new URL('/no-such-file.wasm', location.href).href;
       const failed = host.run({ wasmUrl: missing });
       const stderr = collect(failed.stderr);
-      await expect(failed.exit).resolves.toEqual({
-        code: null,
-        error: `failed to fetch ${missing}: HTTP 404`,
+      await expect(failed.exit).rejects.toMatchObject({
+        kind: 'failed',
+        message: `failed to fetch ${missing}: HTTP 404`,
       });
       expect(await stderr).toBe('');
 
       const next = host.run({ wasmUrl: FDFLAGS_URL });
       const stdout = collect(next.stdout);
-      await expect(next.exit).resolves.toEqual({ code: 0, error: null });
+      await expect(next.exit).resolves.toBe(0);
       expect(await stdout).toBe('000');
     },
     TIMEOUT,
   );
 
   it(
-    'reports a trap as the run result and leaves stderr to the guest',
+    'rejects with the reason when the program aborts, and leaves stderr to the guest',
     async () => {
       const handle = host.run({ wasmUrl: TRAP_URL });
+      const stdout = collect(handle.stdout);
       const stderr = collect(handle.stderr);
-      await expect(handle.exit).resolves.toEqual({ code: null, error: 'unreachable' });
+      const rejection: unknown = await handle.exit.catch((e: unknown) => e);
+      expect(rejection).toBeInstanceOf(ExecError);
+      expect(rejection).toMatchObject({ kind: 'failed', message: 'unreachable' });
+      // The worker closes the pipes itself on the way out: both reach EOF.
+      expect(await stdout).toBe('');
       expect(await stderr).toBe('');
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'throws on a second run while one is in progress, then accepts the next',
+    async () => {
+      const first = host.run({ wasmUrl: TRAP_URL });
+      expect(() => host.run({ wasmUrl: TRAP_URL })).toThrow(ExecError);
+      expect(() => host.run({ wasmUrl: TRAP_URL })).toThrow('a run is already in progress');
+      await expect(first.exit).rejects.toMatchObject({ kind: 'failed', message: 'unreachable' });
+
+      const next = host.run({ wasmUrl: FDFLAGS_URL });
+      await expect(next.exit).resolves.toBe(0);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'rejects the run in flight as lost on terminate, fails its streams, and later runs too',
+    async () => {
+      const handle = host.run({ wasmUrl: FDFLAGS_URL });
+      const stdout = outcome(handle.stdout);
+      host.terminate();
+      await expect(handle.exit).rejects.toMatchObject({
+        kind: 'lost',
+        message: 'worker terminated',
+      });
+      // A killed worker cannot send EOF: the readers fail instead of waiting for it.
+      expect(await stdout).toBe('failed: stream consumer cancelled: worker terminated');
+
+      const late = host.run({ wasmUrl: FDFLAGS_URL });
+      const lateStderr = outcome(late.stderr);
+      await expect(late.exit).rejects.toMatchObject({ kind: 'lost', message: 'worker terminated' });
+      expect(await lateStderr).toBe('failed: stream consumer cancelled: worker terminated');
     },
     TIMEOUT,
   );
@@ -103,7 +151,7 @@ describe('worker run()', () => {
     async ({ options, expected }: { options: ExecOptions | undefined; expected: string }) => {
       const handle = host.run({ wasmUrl: FDFLAGS_URL, options });
       const stdout = collect(handle.stdout);
-      await expect(handle.exit).resolves.toEqual({ code: 0, error: null });
+      await expect(handle.exit).resolves.toBe(0);
       expect(await stdout).toBe(expected);
     },
     TIMEOUT,

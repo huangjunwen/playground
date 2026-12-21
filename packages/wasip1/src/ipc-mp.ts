@@ -1,14 +1,15 @@
 // MessagePort/Worker implementation of the ipc.ts abstractions (RPC + stream),
 // plus the `transfer()` marker for zero-copy moves across postMessage.
 
-import type {
-  CreateRpcClientOptions,
-  RpcCallOptions,
-  RpcClient,
-  RpcProtocol,
-  RpcServer,
-  StreamConsumer,
-  StreamProvider,
+import {
+  type CreateRpcClientOptions,
+  DEFAULT_DISPOSE_REASON,
+  type RpcCallOptions,
+  type RpcClient,
+  type RpcProtocol,
+  type RpcServer,
+  type StreamConsumer,
+  type StreamProvider,
 } from './ipc';
 
 // ---- RPC client ----
@@ -19,6 +20,9 @@ export function createRpcClient(
 ): RpcClient {
   const defaultTimeout = options.defaultTimeout ?? 0;
   let nextId = 0;
+  // Once disposed, what every call rejects with.
+  let disposed = false;
+  let disposeReason = DEFAULT_DISPOSE_REASON;
 
   interface PendingEntry {
     resolve: (v: unknown) => void;
@@ -60,6 +64,12 @@ export function createRpcClient(
     collectTransfers(reqArgs, transferList);
     const req: RpcRequest = { id, method, args: reqArgs };
     const p = new Promise<T>((resolve, reject) => {
+      // Nothing can answer once disposed (the listener is gone): reject here
+      // rather than post a call that would never settle.
+      if (disposed) {
+        reject(disposeReason);
+        return;
+      }
       const entry: PendingEntry = {
         resolve: resolve as (v: unknown) => void,
         reject,
@@ -81,11 +91,13 @@ export function createRpcClient(
     return p;
   }
 
-  function dispose(): void {
+  function dispose(reason?: Error): void {
+    disposed = true;
+    if (reason) disposeReason = reason;
     transport.removeEventListener('message', onMessage as EventListener);
     for (const entry of pending.values()) {
       if (entry.timer !== undefined) clearTimeout(entry.timer);
-      entry.reject(new Error('rpc client disposed'));
+      entry.reject(disposeReason);
     }
     pending.clear();
   }

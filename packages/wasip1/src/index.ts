@@ -23,11 +23,12 @@ export {
 } from './fs';
 export { MemoryDirBackend, MemoryFileBackend, MemoryVfs, memoryVfsFactory } from './fs-mem';
 export { createVfs, getVfsFactory, registerVfs, type VfsFactory } from './fs-registry';
-export { type ExecHandle, WasiHost } from './host';
+export { ExecError, type ExecHandle, WasiHost } from './host';
 export { createWasiImports, ProcExit, type WasiCtx } from './imports';
 export { iovTotal, readFromIovs, writeToIovs } from './iovec';
 export {
   type CreateRpcClientOptions,
+  DEFAULT_DISPOSE_REASON,
   type RpcCallOptions,
   type RpcClient,
   type RpcProtocol,
@@ -50,15 +51,16 @@ export {
   type ExecArgs,
   ExecClient,
   type ExecConfig,
+  type ExecErrorKind,
   ExecMethodNames,
   type ExecOptions,
   type ExecProtocol,
   type ExecResult,
+  type ExecServerDeps,
 } from './rpc-exec';
 export {
   createFsServer,
   FsClient,
   FsMethodNames,
   type FsProtocol,
-  type FsServerDeps,
 } from './rpc-fs';

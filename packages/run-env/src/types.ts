@@ -2,16 +2,41 @@
  *  and manipulating their filesystem, regardless of whether the program runs
  *  as web WASM, node WASI, or a native binary. */
 
-/** A directory entry listing. */
-export interface DirEntry {
-  name: string;
-  isDirectory: boolean;
+/** A program execution environment: provides filesystem access plus the
+ *  ability to run commands. */
+export interface RunEnv {
+  /** Backend identifier (e.g. 'web-wasi', 'node-wasi', 'node-native'). */
+  readonly name: string;
+  readonly fs: Fs;
+  run(cmd: Command): RunHandle;
+  /** Terminate the execution environment */
+  terminate(): void;
 }
 
-/** Result of. */
-export interface StatInfo {
-  size: number;
-  isDirectory: boolean;
+/** Command to execute via {@link RunEnv.run}. */
+export interface Command {
+  /** Program to run. Interpretation is implementation-specific:
+   *  - web WASM: resolved URL of the `.wasm` binary
+   *  - node WASI: absolute path to the `.wasm` binary on the host
+   *  - native: binary name (resolved via PATH) or absolute path */
+  program: string;
+  args: string[];
+  env?: Record<string, string>;
+  /** Backend-defined switches, opaque to this layer */
+  options?: Record<string, unknown>;
+}
+
+/** Handle to a running command. */
+export interface RunHandle {
+  stdin: WritableStream<ArrayBuffer>;
+  stdout: ReadableStream<ArrayBuffer>;
+  stderr: ReadableStream<ArrayBuffer>;
+  /** Resolves to the exit code. Killed by signal N → 128+N (POSIX convention). */
+  exit: Promise<number>;
+  /** Why the run ended without reaching its own exit (a trap, a start-up
+   *  failure); null when it exited normally. Absent on backends that cannot
+   *  report a reason. */
+  failure?: Promise<string | null>;
 }
 
 /** Path-based whole-file filesystem interface. Methods are async round-trips
@@ -26,33 +51,14 @@ export interface Fs {
   rename(oldPath: string, newPath: string): Promise<void>;
 }
 
-/** Command to execute via {@link RunEnv.run}. */
-export interface Command {
-  /** Program to run. Interpretation is implementation-specific:
-   *  - web WASM: resolved URL of the `.wasm` binary
-   *  - node WASI: absolute path to the `.wasm` binary on the host
-   *  - native: binary name (resolved via PATH) or absolute path */
-  program: string;
-  args: string[];
-  env?: Record<string, string>;
+/** Result of {@link Fs.stat}. */
+export interface StatInfo {
+  size: number;
+  isDirectory: boolean;
 }
 
-/** Handle to a running command. */
-export interface RunHandle {
-  stdin: WritableStream<ArrayBuffer>;
-  stdout: ReadableStream<ArrayBuffer>;
-  stderr: ReadableStream<ArrayBuffer>;
-  /** Resolves to the exit code. Killed by signal N → 128+N (POSIX convention). */
-  exit: Promise<number>;
-}
-
-/** A program execution environment: provides filesystem access plus the
- *  ability to run commands. */
-export interface RunEnv {
-  /** Backend identifier (e.g. 'web-wasi', 'node-wasi', 'node-native'). */
-  readonly name: string;
-  readonly fs: Fs;
-  run(cmd: Command): RunHandle;
-  /** Terminate the execution environment */
-  terminate(): void;
+/** A directory entry listing. */
+export interface DirEntry {
+  name: string;
+  isDirectory: boolean;
 }

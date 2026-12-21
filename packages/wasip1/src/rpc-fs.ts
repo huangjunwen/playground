@@ -1,14 +1,17 @@
 /**
- * The fs RPC service: contract, client and server in one module. Stateless
- * path-based access (whole-file reads/writes, no handle table) to the Vfs
- * owned by the worker: the server wraps that sync `Vfs` (open + op + close
- * per call), the client forwards each call over RPC. `FsError` survives the
- * wire intact because `ipc-mp.ts` serializes it as a discriminated
- * `{kind:'FsError', errno}`.
+ * The fs RPC service: contract, client and server in one module. `init` builds
+ * the worker-side Vfs from a backend config; every other method is stateless
+ * path-based access to it (whole-file reads/writes, no handle table): the
+ * server wraps that sync `Vfs` (open + op + close per call), the client
+ * forwards each call over RPC. An `FsError` crosses the wire as
+ * `{ name, message, payload }` (`ipc-mp.ts`) and arrives as a plain `Error`
+ * carrying those fields: the errno is in `payload.errno`, and
+ * `instanceof FsError` no longer holds.
  */
 
 import { Filetype, Result } from './consts';
 import { type DirBackend, type FileBackend, FsError, type Vfs } from './fs';
+import { createVfs } from './fs-registry';
 import type { RpcClient } from './ipc';
 import { mkdir, mkdirRecursive, normalizePath } from './path';
 
@@ -16,6 +19,7 @@ import { mkdir, mkdirRecursive, normalizePath } from './path';
 
 /** RPC method names of the fs service; the keys of `FsProtocol`. */
 export const FsMethodNames = {
+  INIT: 'fs.init',
   READ_FILE: 'fs.readFile',
   WRITE_FILE: 'fs.writeFile',
   LIST_DIR: 'fs.listDir',
@@ -26,6 +30,8 @@ export const FsMethodNames = {
 } as const;
 
 export type FsProtocol = {
+  /** Build the worker-side Vfs from a backend config. */
+  [FsMethodNames.INIT](config: Record<string, unknown>): Promise<void>;
   [FsMethodNames.READ_FILE](path: string): Uint8Array;
   [FsMethodNames.WRITE_FILE](path: string, data: Uint8Array): void;
   [FsMethodNames.LIST_DIR](path: string): { name: string; isDirectory: boolean }[];
@@ -41,6 +47,10 @@ export type FsProtocol = {
  *  Each method is one round-trip; the server holds no per-handle state. */
 export class FsClient {
   constructor(private readonly _rpc: RpcClient) {}
+
+  init(config: Record<string, unknown>): Promise<void> {
+    return this._rpc.call<void>(FsMethodNames.INIT, [config]);
+  }
 
   readFile(path: string): Promise<Uint8Array> {
     return this._rpc.call<Uint8Array>(FsMethodNames.READ_FILE, [path]);
@@ -76,17 +86,20 @@ export class FsClient {
 
 // ---- Server ----
 
-export interface FsServerDeps {
-  /** Current Vfs. Resolves to null until `init` has run; calling any fs.*
-   *  method before init rejects with a TypeError surfaced over RPC. */
-  getVfs: () => Vfs;
-}
+/** Serve the fs methods. Owns the worker's Vfs, built by `init`; `getVfs`
+ *  lets other services reach that Vfs. Until `init` has run there is none:
+ *  any other method then fails, and the failure travels back as an error. */
+export function createFsServer(): { protocol: FsProtocol; getVfs: () => Vfs } {
+  let vfs: Vfs = null!;
 
-/** Build the fs RPC handlers. Stateless: each call opens the path,
- *  performs the op, and closes — no handle table persists across calls. */
-export function createFsServer(deps: FsServerDeps): FsProtocol {
+  async function init(config: Record<string, unknown>): Promise<void> {
+    vfs = await createVfs(config);
+  }
+
+  // Stateless: each call opens the path, performs the op, and closes — no
+  // handle table persists across calls.
   const openFileRead = (p: string): FileBackend => {
-    const r = deps.getVfs().open(p, {
+    const r = vfs.open(p, {
       create: false,
       exclusive: false,
       truncate: false,
@@ -97,7 +110,7 @@ export function createFsServer(deps: FsServerDeps): FsProtocol {
   };
 
   const openFileWrite = (p: string): FileBackend => {
-    const r = deps.getVfs().open(p, {
+    const r = vfs.open(p, {
       create: true,
       exclusive: false,
       truncate: true,
@@ -108,7 +121,7 @@ export function createFsServer(deps: FsServerDeps): FsProtocol {
   };
 
   const openDirList = (p: string): DirBackend => {
-    const r = deps.getVfs().open(p, {
+    const r = vfs.open(p, {
       create: false,
       exclusive: false,
       truncate: false,
@@ -118,7 +131,9 @@ export function createFsServer(deps: FsServerDeps): FsProtocol {
     return r.backend;
   };
 
-  return {
+  const protocol: FsProtocol = {
+    [FsMethodNames.INIT]: init,
+
     [FsMethodNames.READ_FILE](path: string): Uint8Array {
       const backend = openFileRead(normalizePath(path));
       try {
@@ -153,25 +168,27 @@ export function createFsServer(deps: FsServerDeps): FsProtocol {
     },
 
     [FsMethodNames.STAT](path: string): { size: number; isDirectory: boolean } {
-      const s = deps.getVfs().stat(normalizePath(path));
+      const s = vfs.stat(normalizePath(path));
       return { size: s.size, isDirectory: s.filetype === Filetype.DIRECTORY };
     },
 
     [FsMethodNames.REMOVE](path: string): void {
-      deps.getVfs().remove(normalizePath(path));
+      vfs.remove(normalizePath(path));
     },
 
     [FsMethodNames.RENAME](oldPath: string, newPath: string): void {
-      deps.getVfs().rename(normalizePath(oldPath), normalizePath(newPath));
+      vfs.rename(normalizePath(oldPath), normalizePath(newPath));
     },
 
     [FsMethodNames.MKDIR](path: string, opts?: { recursive?: boolean }): void {
       const p = normalizePath(path);
       if (opts?.recursive) {
-        mkdirRecursive(deps.getVfs(), p);
+        mkdirRecursive(vfs, p);
       } else {
-        mkdir(deps.getVfs(), p);
+        mkdir(vfs, p);
       }
     },
   };
+
+  return { protocol, getVfs: () => vfs };
 }

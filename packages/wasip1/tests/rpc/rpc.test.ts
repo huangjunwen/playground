@@ -110,6 +110,15 @@ test('dispose rejects pending calls and stops listening', async () => {
   server.dispose();
 });
 
+test('dispose with a reason rejects pending and later calls with it', async () => {
+  const { client, server } = link({ hang: () => new Promise(() => {}) });
+  const pending = client.call('hang');
+  client.dispose(new Error('worker terminated'));
+  await expect(pending).rejects.toThrow('worker terminated');
+  await expect(client.call('hang')).rejects.toThrow('worker terminated');
+  server.dispose();
+});
+
 // ---------- concurrency ----------
 
 test('concurrent calls resolve independently and in any order', async () => {

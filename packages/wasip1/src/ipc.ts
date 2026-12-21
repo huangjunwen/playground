@@ -7,15 +7,20 @@
 /** RPC client handle: call a remote method by name; `T` is the result type. */
 export interface RpcClient {
   call<T = unknown>(method: string, args?: unknown[], options?: RpcCallOptions): Promise<T>;
-  /** Reject all pending calls and stop listening. */
-  dispose(): void;
+  /** Reject all pending — and any later — calls with `reason` (by default
+   *  {@link DEFAULT_DISPOSE_REASON}) and stop listening. */
+  dispose(reason?: Error): void;
 }
 
 /** Serving side handle: the protocol it serves is the object passed to `createRpcServer`. */
 export interface RpcServer {
-  /** Stop listening. */
+  /** Stop accepting requests: later ones get no reply. Handlers already
+   *  started still run to completion and still answer. */
   dispose(): void;
 }
+
+/** What `RpcClient.dispose` rejects with when it is given no reason. */
+export const DEFAULT_DISPOSE_REASON = new Error('rpc client disposed');
 
 /** A protocol: method implementations as the server writes them (sync or async). */
 // biome-ignore lint/suspicious/noExplicitAny: RPC dispatch is dynamically typed
