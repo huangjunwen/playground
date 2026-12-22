@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 import { describe, expect, it } from 'vitest';
-import wasmUrl from '../../vendor-assets/vendor/als-wasm/v6/als-2.8.0-opt.wasm?url';
+import wasmUrl from '../../vendor-assets/vendor/als-wasm/v11/als.opt-speed.wasm?url';
 import { WebWasiRunEnv } from '../src/web/web-wasi';
 
 const decoder = new TextDecoder();
@@ -67,8 +67,11 @@ describe('WebWasiRunEnv', () => {
       // Give it a moment to start
       await new Promise(resolve => setTimeout(resolve, 2000));
       env.terminate();
-      // POSIX convention: SIGKILL (signal 9) → exit code 137.
-      expect(await handle.exit).toBe(137);
+      // No exit code after a kill: exit rejects with why.
+      await expect(handle.exit).rejects.toMatchObject({
+        kind: 'lost',
+        message: 'worker terminated',
+      });
     },
     ALS_TIMEOUT,
   );

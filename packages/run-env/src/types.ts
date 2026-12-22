@@ -31,12 +31,10 @@ export interface RunHandle {
   stdin: WritableStream<ArrayBuffer>;
   stdout: ReadableStream<ArrayBuffer>;
   stderr: ReadableStream<ArrayBuffer>;
-  /** Resolves to the exit code. Killed by signal N → 128+N (POSIX convention). */
+  /** Resolves with the exit code. Rejects when there is none: the process was
+   *  killed by a signal (node), or never reached its exit — a trap, a failed
+   *  start-up, a lost worker (web). */
   exit: Promise<number>;
-  /** Why the run ended without reaching its own exit (a trap, a start-up
-   *  failure); null when it exited normally. Absent on backends that cannot
-   *  report a reason. */
-  failure?: Promise<string | null>;
 }
 
 /** Path-based whole-file filesystem interface. Methods are async round-trips

@@ -5,7 +5,7 @@ import { resolveAssetPath } from '@playground/vendor-assets';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NodeWasiRunEnv } from '../src/node/node-wasi';
 
-const WASM_PATH = resolveAssetPath('als-wasm', 'opt');
+const WASM_PATH = resolveAssetPath('als-wasm', 'opt-speed');
 
 const decoder = new TextDecoder();
 const ALS_TIMEOUT = 60_000; // wasm instantiation + command
@@ -47,6 +47,33 @@ describe('NodeWasiRunEnv', () => {
     );
 
     it(
+      "propagates the guest's exit code (als rejects an unknown flag)",
+      async () => {
+        const env = new NodeWasiRunEnv();
+        const handle = env.run({ program: WASM_PATH, args: ['als', '--bogus-flag'] });
+        expect(await handle.exit).toBe(1);
+      },
+      ALS_TIMEOUT,
+    );
+
+    it(
+      'passes options.nodeFlags to the child node process',
+      async () => {
+        const env = new NodeWasiRunEnv();
+        // --version makes node print its version and leave before running the script.
+        const handle = env.run({
+          program: WASM_PATH,
+          args: ['als', '--version'],
+          options: { nodeFlags: ['--version'] },
+        });
+        const out = await collectStdout(handle);
+        expect(await handle.exit).toBe(0);
+        expect(out).toMatch(/^v\d+\.\d+/);
+      },
+      ALS_TIMEOUT,
+    );
+
+    it(
       'terminate() kills a running wasm process',
       async () => {
         const env = new NodeWasiRunEnv();
@@ -54,8 +81,8 @@ describe('NodeWasiRunEnv', () => {
         // Give it a moment to start, then kill.
         await new Promise(resolve => setTimeout(resolve, 2000));
         env.terminate();
-        // POSIX convention: SIGKILL (signal 9) → exit code 137.
-        expect(await handle.exit).toBe(137);
+        // A kill leaves no exit code: only the signal can be reported.
+        await expect(handle.exit).rejects.toThrow('killed by SIGKILL');
       },
       ALS_TIMEOUT,
     );

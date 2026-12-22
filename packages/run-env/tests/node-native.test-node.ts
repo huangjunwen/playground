@@ -64,8 +64,8 @@ describe('NativeRunEnv', () => {
         args: ['-e', 'setInterval(() => {}, 1000)'],
       });
       env.terminate();
-      // POSIX convention: SIGKILL (signal 9) → exit code 137.
-      expect(await handle.exit).toBe(137);
+      // A kill leaves no exit code: only the signal can be reported.
+      await expect(handle.exit).rejects.toThrow('killed by SIGKILL');
     });
   });
 
