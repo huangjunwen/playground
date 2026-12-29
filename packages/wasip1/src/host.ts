@@ -40,7 +40,7 @@ export class WasiHost {
   // Mirrors the worker's own one-run-at-a-time guard (it clears its flag before
   // answering), so a second `run` fails here at the call site rather than
   // returning a live-looking handle whose streams lead nowhere.
-  private _exit: Promise<number> | null = null;
+  private exit: Promise<number> | null = null;
 
   constructor() {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -67,7 +67,7 @@ export class WasiHost {
    *  Three MessageChannels are created per invocation for stdin/stdout/stderr.
    *  One run at a time: a `run` before the previous one exited throws. */
   run(config: ExecConfig): ExecHandle {
-    if (this._exit) throw new ExecError('busy', 'a run is already in progress');
+    if (this.exit) throw new ExecError('busy', 'a run is already in progress');
     const stdinCh = new MessageChannel();
     const stdoutCh = new MessageChannel();
     const stderrCh = new MessageChannel();
@@ -116,9 +116,9 @@ export class WasiHost {
       // _start returned -> { code: 0 };  proc_exit(n) -> { code: n }
       return result.code;
     })();
-    this._exit = exit;
+    this.exit = exit;
     const release = (): void => {
-      this._exit = null;
+      this.exit = null;
     };
     // Whichever way the run ends, the worker is free for the next one.
     exit.then(release, release);

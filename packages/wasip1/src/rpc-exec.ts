@@ -71,12 +71,12 @@ export type ExecArgs = Required<ExecConfig> & {
 
 /** Calls the exec methods of a worker over an RPC channel. */
 export class ExecClient {
-  constructor(private readonly _rpc: RpcClient) {}
+  constructor(private readonly rpc: RpcClient) {}
 
   /** `run` takes ownership of the stdio ports: a MessagePort cannot be cloned,
    *  only moved, so they are transferred with the call. */
   run(args: ExecArgs): Promise<ExecResult> {
-    return this._rpc.call<ExecResult>(ExecMethodNames.RUN, [
+    return this.rpc.call<ExecResult>(ExecMethodNames.RUN, [
       {
         ...args,
         stdinPort: transfer(args.stdinPort),

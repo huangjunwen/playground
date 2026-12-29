@@ -46,41 +46,41 @@ export type FsProtocol = {
 /** Async path-based filesystem backed by an RPC channel to the worker.
  *  Each method is one round-trip; the server holds no per-handle state. */
 export class FsClient {
-  constructor(private readonly _rpc: RpcClient) {}
+  constructor(private readonly rpc: RpcClient) {}
 
   init(config: Record<string, unknown>): Promise<void> {
-    return this._rpc.call<void>(FsMethodNames.INIT, [config]);
+    return this.rpc.call<void>(FsMethodNames.INIT, [config]);
   }
 
   readFile(path: string): Promise<Uint8Array> {
-    return this._rpc.call<Uint8Array>(FsMethodNames.READ_FILE, [path]);
+    return this.rpc.call<Uint8Array>(FsMethodNames.READ_FILE, [path]);
   }
 
   writeFile(path: string, data: Uint8Array): Promise<void> {
-    return this._rpc.call<void>(FsMethodNames.WRITE_FILE, [path, data]);
+    return this.rpc.call<void>(FsMethodNames.WRITE_FILE, [path, data]);
   }
 
   listDir(path: string): Promise<{ name: string; isDirectory: boolean }[]> {
-    return this._rpc.call<{ name: string; isDirectory: boolean }[]>(FsMethodNames.LIST_DIR, [path]);
+    return this.rpc.call<{ name: string; isDirectory: boolean }[]>(FsMethodNames.LIST_DIR, [path]);
   }
 
   stat(path: string): Promise<{ size: number; isDirectory: boolean }> {
-    return this._rpc.call<{ size: number; isDirectory: boolean }>(FsMethodNames.STAT, [path]);
+    return this.rpc.call<{ size: number; isDirectory: boolean }>(FsMethodNames.STAT, [path]);
   }
 
   remove(path: string): Promise<void> {
-    return this._rpc.call<void>(FsMethodNames.REMOVE, [path]);
+    return this.rpc.call<void>(FsMethodNames.REMOVE, [path]);
   }
 
   rename(oldPath: string, newPath: string): Promise<void> {
-    return this._rpc.call<void>(FsMethodNames.RENAME, [oldPath, newPath]);
+    return this.rpc.call<void>(FsMethodNames.RENAME, [oldPath, newPath]);
   }
 
   /** Create a directory. With `recursive: true`, creates parents and swallows
    *  EEXIST at any level; default `recursive: false` is single-level (parent
    *  must exist, EEXIST if target exists). */
   mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> {
-    return this._rpc.call<void>(FsMethodNames.MKDIR, [path, opts]);
+    return this.rpc.call<void>(FsMethodNames.MKDIR, [path, opts]);
   }
 }
 
