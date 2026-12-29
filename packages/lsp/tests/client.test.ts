@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { LspClient } from '../src/client';
+import { LspResponseError } from '../src/response-error';
 import type { LspTransport } from '../src/transport';
 
 class FakeTransport implements LspTransport {
@@ -52,8 +53,23 @@ describe('LspClient', () => {
     const c = new LspClient(t);
     const p = c.request('foo', {});
     const id = (t.sent[0] as Record<string, unknown>).id as number;
-    t.receive({ jsonrpc: '2.0', id, error: { code: -1, message: 'boom' } });
-    await expect(p).rejects.toMatchObject({ code: -1, message: 'boom' });
+    t.receive({ jsonrpc: '2.0', id, error: { code: -1, message: 'boom', data: 'why' } });
+    const err = (await p.catch(e => e)) as LspResponseError;
+    expect(err).toBeInstanceOf(LspResponseError);
+    expect(err).toMatchObject({ name: 'LspResponseError', code: -1, message: 'boom', data: 'why' });
+  });
+
+  it('request() rejects with a plain Error on a malformed error Response', async () => {
+    const t = new FakeTransport();
+    const c = new LspClient(t);
+    const p = c.request('foo', {});
+    const id = (t.sent[0] as Record<string, unknown>).id as number;
+    t.receive({ jsonrpc: '2.0', id, error: 'boom' });
+    const err = (await p.catch(e => e)) as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(LspResponseError);
+    expect(err.message).toBe('malformed error Response: "boom"');
+    expect(err.cause).toBe('boom');
   });
 
   it('notify() sends a Notification without id', () => {

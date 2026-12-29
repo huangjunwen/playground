@@ -6,7 +6,8 @@ A zero-dependency, transport-agnostic LSP client library. It provides JSON-RPC r
 
 | Export | Purpose |
 | --- | --- |
-| `LspClient` | Core class: `request(method, params)` (auto id allocation, pending-promise tracking), `notify`, `start()` (initialize/initialized handshake, caches server capabilities), `onServerRequest` / `onServerNotification`. Once the transport reports the connection gone, every pending request — and every later one — rejects with the error that broke it (or `lsp connection closed` when it merely ended); notifications are dropped |
+| `LspClient` | Core class: `request(method, params)` (auto id allocation, pending-promise tracking), `notify`, `start()` (initialize/initialized handshake, caches server capabilities), `onServerRequest` / `onServerNotification`. An error Response rejects with a `LspResponseError`; once the transport reports the connection gone, every pending request — and every later one — rejects with the error that broke it (or `lsp connection closed` when it merely ended); notifications are dropped |
+| `LspResponseError` | What `request()` rejects with on an error Response: an `Error` carrying the server's `code`, `message` and `data` as sent (a malformed error still rejects with a plain `Error`) |
 | `LspTransport` | Transport interface: `send(msg)` + `onMessage(handler)` + `onClose(handler)` (the peer is gone; the handler gets the error that broke the connection, or `null` when the stream simply ended) |
 | `LspTransportMiddleware` | Transport decorator type (tap into both directions; forward `onClose`, or the client never learns the peer is gone) |
 | `ByteStreamLspTransport` | Transport built on `WritableStream` + `ReadableStream` — runtime-agnostic; reports the connection gone when either stream ends (`null`) or fails (the stream's error) |

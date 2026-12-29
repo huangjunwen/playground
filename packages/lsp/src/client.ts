@@ -1,5 +1,6 @@
 /** Generic LSP client: JSON-RPC request/notification API + handshake. */
 
+import { LspResponseError } from './response-error';
 import type { LspTransport } from './transport';
 
 export interface InitializeParams {
@@ -72,7 +73,7 @@ export class LspClient {
     this.notify('initialized', {});
   }
 
-  /** Send a client→server Request (auto id) and await the matching Response. Rejects at once once the connection is gone. */
+  /** Send a client→server Request (auto id) and await the matching Response. Rejects with an {@link LspResponseError} on an error Response, and at once once the connection is gone. */
   request<T>(method: string, params: unknown): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -143,7 +144,7 @@ export class LspClient {
       const p = this.pending.get(id);
       if (p) {
         this.pending.delete(id);
-        if ('error' in msg) p.reject((msg as { error: unknown }).error);
+        if ('error' in msg) p.reject(LspResponseError.from((msg as { error: unknown }).error));
         else p.resolve((msg as { result: unknown }).result);
       }
       return;
