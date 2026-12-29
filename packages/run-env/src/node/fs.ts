@@ -37,10 +37,10 @@ export function translatePath(guestPath: string, preopens: Record<string, string
 
 /** Fs backed by node:fs/promises with optional path translation. */
 export class NodeFs implements Fs {
-  constructor(private readonly _preopens: Record<string, string> = {}) {}
+  constructor(private readonly preopens: Record<string, string> = {}) {}
 
   private tr(path: string): string {
-    return translatePath(path, this._preopens);
+    return translatePath(path, this.preopens);
   }
 
   async readFile(path: string): Promise<Uint8Array> {

@@ -9,11 +9,11 @@ import type { Command, RunEnv, RunHandle } from '../types';
 
 export class WebWasiRunEnv implements RunEnv {
   readonly name = 'web-wasi';
-  private readonly _host: WasiHost;
+  private readonly host: WasiHost;
   readonly fs: FsClient;
 
   private constructor(host: WasiHost, fs: FsClient) {
-    this._host = host;
+    this.host = host;
     this.fs = fs;
   }
 
@@ -34,11 +34,11 @@ export class WebWasiRunEnv implements RunEnv {
       env: cmd.env,
       options: cmd.options,
     };
-    const inner = this._host.run(cfg);
+    const inner = this.host.run(cfg);
     return { stdin: inner.stdin, stdout: inner.stdout, stderr: inner.stderr, exit: inner.exit };
   }
 
   terminate(): void {
-    this._host.terminate();
+    this.host.terminate();
   }
 }

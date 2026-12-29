@@ -57,17 +57,17 @@ export interface NodeWasiRunEnvOptions {
 
 export class NodeWasiRunEnv implements RunEnv {
   readonly name = 'node-wasi';
-  private readonly _preopens: Record<string, string>;
-  private readonly _fs: Fs;
-  private _child: ChildProcessWithoutNullStreams | null = null;
+  private readonly preopens: Record<string, string>;
+  #fs: Fs;
+  private child: ChildProcessWithoutNullStreams | null = null;
 
   constructor(opts: NodeWasiRunEnvOptions = {}) {
-    this._preopens = opts.preopens ?? {};
-    this._fs = new NodeFs(this._preopens);
+    this.preopens = opts.preopens ?? {};
+    this.#fs = new NodeFs(this.preopens);
   }
 
   get fs(): Fs {
-    return this._fs;
+    return this.#fs;
   }
 
   run(cmd: Command): RunHandle {
@@ -75,25 +75,25 @@ export class NodeWasiRunEnv implements RunEnv {
       cmd.program,
       cmd.args,
       cmd.env ?? {},
-      this._preopens,
+      this.preopens,
       cmd.options?.nbStdin === true,
     );
     // Untyped like every option: anything but an array of strings means none.
     const flags = cmd.options?.nodeFlags;
     const nodeFlags = Array.isArray(flags) ? (flags as string[]) : [];
 
-    this._child = spawn(
+    this.child = spawn(
       process.argv[0]!,
       [WASI_FLAG, ...nodeFlags, '--input-type=module', '-e', script],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
 
-    return childToRunHandle(this._child);
+    return childToRunHandle(this.child);
   }
 
   terminate(): void {
     try {
-      this._child?.kill('SIGKILL');
+      this.child?.kill('SIGKILL');
     } catch {
       /* already dead */
     }
