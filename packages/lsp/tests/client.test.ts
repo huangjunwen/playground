@@ -5,6 +5,7 @@ import type { LspTransport } from '../src/transport';
 class FakeTransport implements LspTransport {
   sent: unknown[] = [];
   private handlers = new Set<(m: Record<string, unknown>) => void>();
+  private closeHandlers = new Set<(reason: Error | null) => void>();
   send(m: unknown): void {
     this.sent.push(m);
   }
@@ -14,8 +15,18 @@ class FakeTransport implements LspTransport {
       this.handlers.delete(h);
     };
   }
+  onClose(h: (reason: Error | null) => void): () => void {
+    this.closeHandlers.add(h);
+    return () => {
+      this.closeHandlers.delete(h);
+    };
+  }
   receive(m: Record<string, unknown>): void {
     for (const h of this.handlers) h(m);
+  }
+  /** The connection is gone — what a transport reports once its stream ends. */
+  close(reason: Error | null): void {
+    for (const h of this.closeHandlers) h(reason);
   }
 }
 
@@ -137,5 +148,26 @@ describe('LspClient', () => {
     expect(c.serverCapabilities).toEqual({ hoverProvider: true });
     expect(lastSent(t).method).toBe('initialized');
     expect('id' in lastSent(t)).toBe(false);
+  });
+
+  it('a broken connection rejects pending requests and later ones with its error', async () => {
+    const t = new FakeTransport();
+    const c = new LspClient(t);
+    const p = c.request('foo', {});
+    t.close(new Error('worker terminated'));
+    await expect(p).rejects.toThrow('worker terminated');
+    // Nothing is sent to a peer that is gone.
+    await expect(c.request('bar', {})).rejects.toThrow('worker terminated');
+    c.notify('didOpen', {});
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('a connection that merely ended rejects them the same way', async () => {
+    const t = new FakeTransport();
+    const c = new LspClient(t);
+    const p = c.request('foo', {});
+    t.close(null);
+    await expect(p).rejects.toThrow('lsp connection closed');
+    await expect(c.request('bar', {})).rejects.toThrow('lsp connection closed');
   });
 });

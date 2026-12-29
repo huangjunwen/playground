@@ -5,6 +5,7 @@ import { LoggingTransport } from '../../src/transport-logging';
 function fakeInner() {
   const sent: Record<string, unknown>[] = [];
   const handlers = new Set<(m: Record<string, unknown>) => void>();
+  const closeHandlers = new Set<(reason: Error | null) => void>();
   const inner: LspTransport = {
     send: m => {
       sent.push(m);
@@ -15,12 +16,21 @@ function fakeInner() {
         handlers.delete(h);
       };
     },
+    onClose: h => {
+      closeHandlers.add(h);
+      return () => {
+        closeHandlers.delete(h);
+      };
+    },
   };
   return {
     inner,
     sent,
     emit: (m: Record<string, unknown>) => {
       for (const h of handlers) h(m);
+    },
+    close: (reason: Error | null) => {
+      for (const h of closeHandlers) h(reason);
     },
   };
 }
@@ -68,5 +78,15 @@ describe('LoggingTransport', () => {
     expect(log).toHaveBeenCalledWith('in', { jsonrpc: '2.0', method: 'hi' });
     expect(a).toEqual([{ jsonrpc: '2.0', method: 'hi' }]);
     expect(b).toEqual([{ jsonrpc: '2.0', method: 'hi' }]);
+  });
+
+  it('forwards the connection being gone', () => {
+    const { inner, close } = fakeInner();
+    const reasons: (string | null)[] = [];
+    const t = new LoggingTransport(inner);
+    t.onClose(reason => reasons.push(reason?.message ?? null));
+    close(new Error('worker terminated'));
+    close(null);
+    expect(reasons).toEqual(['worker terminated', null]);
   });
 });

@@ -30,6 +30,47 @@ describe('ByteStreamLspTransport', () => {
     expect(text).toContain('"method":"ping"');
     expect(text).toMatch(/Content-Length: \d+\r\n\r\n/);
   });
+
+  it('reports the connection gone with the stream error, to early and late subscribers alike', async () => {
+    const output = new ReadableStream<ArrayBuffer>({
+      start(controller) {
+        controller.error(new Error('worker terminated'));
+      },
+    });
+    const transport = new ByteStreamLspTransport(new WritableStream<ArrayBuffer>(), output);
+    const reasons: (string | null)[] = [];
+    transport.onClose(reason => reasons.push(reason?.message ?? null));
+    await tick();
+    expect(reasons).toEqual(['worker terminated']);
+    // A subscriber that comes too late is still told.
+    transport.onClose(reason => reasons.push(reason?.message ?? null));
+    expect(reasons).toEqual(['worker terminated', 'worker terminated']);
+  });
+
+  it('reports a clean end of the output stream as the connection gone too, without an error', async () => {
+    const output = new ReadableStream<ArrayBuffer>({
+      start(controller) {
+        controller.close();
+      },
+    });
+    const transport = new ByteStreamLspTransport(new WritableStream<ArrayBuffer>(), output);
+    const reasons: (string | null)[] = [];
+    transport.onClose(reason => reasons.push(reason?.message ?? null));
+    await tick();
+    expect(reasons).toEqual([null]);
+  });
+
+  it('reports a failed write: nothing reaches the peer any more', async () => {
+    const input = new WritableStream<ArrayBuffer>({
+      write: () => Promise.reject(new Error('stdin broken')),
+    });
+    const transport = new ByteStreamLspTransport(input, new ReadableStream<ArrayBuffer>());
+    const reasons: (string | null)[] = [];
+    transport.onClose(reason => reasons.push(reason?.message ?? null));
+    transport.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    await tick();
+    expect(reasons).toEqual(['stdin broken']);
+  });
 });
 
 function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
@@ -41,4 +82,9 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 
 async function waitForMicrotasks(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+/** Let the stream machinery settle, however many microtask turns it takes. */
+async function tick(): Promise<void> {
+  await new Promise<void>(resolve => setTimeout(resolve));
 }
