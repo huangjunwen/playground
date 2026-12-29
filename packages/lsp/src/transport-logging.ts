@@ -11,23 +11,27 @@ const defaultSink: LspLogSink = (dir, msg) => {
 
 /** Wraps a transport, logging every outbound send and inbound message. */
 export class LoggingTransport implements LspTransport {
-  private readonly _inner: LspTransport;
-  private readonly _log: LspLogSink;
+  private readonly inner: LspTransport;
+  private readonly log: LspLogSink;
 
   constructor(inner: LspTransport, log: LspLogSink = defaultSink) {
-    this._inner = inner;
-    this._log = log;
-    this._inner.onMessage(msg => {
-      this._log('in', msg);
+    this.inner = inner;
+    this.log = log;
+    this.inner.onMessage(msg => {
+      this.log('in', msg);
     });
   }
 
   send(msg: Record<string, unknown>): void {
-    this._log('out', msg);
-    this._inner.send(msg);
+    this.log('out', msg);
+    this.inner.send(msg);
   }
 
   onMessage(handler: (msg: Record<string, unknown>) => void): () => void {
-    return this._inner.onMessage(handler);
+    return this.inner.onMessage(handler);
+  }
+
+  onClose(handler: (reason: Error | null) => void): () => void {
+    return this.inner.onClose(handler);
   }
 }

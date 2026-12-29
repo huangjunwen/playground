@@ -33,23 +33,30 @@ interface Pending {
  * without id. `onServerRequest` / `onServerNotification` register per-method
  * handlers for incoming messages: server Requests get an auto-Response
  * (result/error), unregistered methods get `MethodNotFound` (-32601).
+ *
+ * Once the transport reports the connection gone, every pending request
+ * rejects — with the error that broke it, or `lsp connection closed` when it
+ * merely ended — and so does every later one.
  */
 export class LspClient {
-  private readonly _transport: LspTransport;
-  private _nextId = 1;
-  private readonly _pending = new Map<number, Pending>();
-  private readonly _reqHandlers = new Map<string, RequestHandler>();
-  private readonly _notifHandlers = new Map<string, (params: unknown) => void>();
-  private _serverCapabilities: Record<string, unknown> = {};
+  private readonly transport: LspTransport;
+  private nextId = 1;
+  private readonly pending = new Map<number, Pending>();
+  private readonly reqHandlers = new Map<string, RequestHandler>();
+  private readonly notifHandlers = new Map<string, (params: unknown) => void>();
+  #serverCapabilities: Record<string, unknown> = {};
+  /** Set once the connection is gone: what every pending and later request rejects with. */
+  private closeReason: Error | null = null;
 
   constructor(transport: LspTransport) {
-    this._transport = transport;
-    this._transport.onMessage(msg => this._onMessage(msg));
+    this.transport = transport;
+    this.transport.onMessage(msg => this.onMessage(msg));
+    this.transport.onClose(reason => this.onClose(reason));
   }
 
   /** Server capabilities captured by {@link start}. Empty before handshake. */
   get serverCapabilities(): Record<string, unknown> {
-    return this._serverCapabilities;
+    return this.#serverCapabilities;
   }
 
   /** Perform `initialize` + `initialized` handshake; store server capabilities. `partial` overrides defaults. */
@@ -61,22 +68,27 @@ export class LspClient {
       ...(partial as Partial<InitializeParams> | undefined),
     };
     const result = await this.request<InitializeResult>('initialize', params);
-    this._serverCapabilities = result?.capabilities ? result.capabilities : {};
+    this.#serverCapabilities = result?.capabilities ? result.capabilities : {};
     this.notify('initialized', {});
   }
 
-  /** Send a client→server Request (auto id) and await the matching Response. */
+  /** Send a client→server Request (auto id) and await the matching Response. Rejects at once once the connection is gone. */
   request<T>(method: string, params: unknown): Promise<T> {
-    const id = this._nextId++;
+    const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this._pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this._send({ jsonrpc: '2.0', id, method, params });
+      if (this.closeReason) {
+        reject(this.closeReason);
+        return;
+      }
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.send({ jsonrpc: '2.0', id, method, params });
     });
   }
 
-  /** Send a client→server Notification (no id, no reply expected). */
+  /** Send a client→server Notification (no id, no reply expected). Dropped once the connection is gone. */
   notify(method: string, params: unknown): void {
-    this._send({ jsonrpc: '2.0', method, params });
+    if (this.closeReason) return;
+    this.send({ jsonrpc: '2.0', method, params });
   }
 
   /**
@@ -88,10 +100,10 @@ export class LspClient {
    * Returns an unsubscribe function.
    */
   onServerRequest(method: string, handler: RequestHandler): () => void {
-    this._reqHandlers.set(method, handler);
+    this.reqHandlers.set(method, handler);
     return () => {
-      if (this._reqHandlers.get(method) === handler) {
-        this._reqHandlers.delete(method);
+      if (this.reqHandlers.get(method) === handler) {
+        this.reqHandlers.delete(method);
       }
     };
   }
@@ -102,27 +114,35 @@ export class LspClient {
    * Returns an unsubscribe function.
    */
   onServerNotification(method: string, handler: (params: unknown) => void): () => void {
-    this._notifHandlers.set(method, handler);
+    this.notifHandlers.set(method, handler);
     return () => {
-      if (this._notifHandlers.get(method) === handler) {
-        this._notifHandlers.delete(method);
+      if (this.notifHandlers.get(method) === handler) {
+        this.notifHandlers.delete(method);
       }
     };
   }
 
   // ---- Internal ----
 
-  private _send(msg: Record<string, unknown>): void {
-    this._transport.send(msg);
+  private send(msg: Record<string, unknown>): void {
+    this.transport.send(msg);
   }
 
-  private _onMessage(msg: Record<string, unknown>): void {
+  /** The connection is gone: nothing pending can be answered any more, whichever way it went. */
+  private onClose(reason: Error | null): void {
+    if (this.closeReason) return;
+    this.closeReason = reason ?? new Error('lsp connection closed');
+    for (const p of this.pending.values()) p.reject(this.closeReason);
+    this.pending.clear();
+  }
+
+  private onMessage(msg: Record<string, unknown>): void {
     // server response
     if ('id' in msg && ('result' in msg || 'error' in msg)) {
       const id = (msg as { id: number }).id;
-      const p = this._pending.get(id);
+      const p = this.pending.get(id);
       if (p) {
-        this._pending.delete(id);
+        this.pending.delete(id);
         if ('error' in msg) p.reject((msg as { error: unknown }).error);
         else p.resolve((msg as { result: unknown }).result);
       }
@@ -130,13 +150,13 @@ export class LspClient {
     }
     // server request
     if ('method' in msg && 'id' in msg) {
-      void this._handleServerRequest(msg as { id: unknown; method: string; params?: unknown });
+      void this.handleServerRequest(msg as { id: unknown; method: string; params?: unknown });
       return;
     }
     // server notification
     if ('method' in msg) {
       const { method, params } = msg as { method: string; params?: unknown };
-      const h = this._notifHandlers.get(method);
+      const h = this.notifHandlers.get(method);
       if (h) {
         try {
           h(params);
@@ -147,15 +167,15 @@ export class LspClient {
     }
   }
 
-  private async _handleServerRequest(msg: {
+  private async handleServerRequest(msg: {
     id: unknown;
     method: string;
     params?: unknown;
   }): Promise<void> {
     const { id, method, params } = msg;
-    const handler = this._reqHandlers.get(method);
+    const handler = this.reqHandlers.get(method);
     if (!handler) {
-      this._send({
+      this.send({
         jsonrpc: '2.0',
         id,
         error: { code: METHOD_NOT_FOUND, message: 'Method not found' },
@@ -164,9 +184,9 @@ export class LspClient {
     }
     try {
       const result = await handler(params);
-      this._send({ jsonrpc: '2.0', id, result });
+      this.send({ jsonrpc: '2.0', id, result });
     } catch (e) {
-      this._send({
+      this.send({
         jsonrpc: '2.0',
         id,
         error: { code: INTERNAL_ERROR, message: e instanceof Error ? e.message : String(e) },
