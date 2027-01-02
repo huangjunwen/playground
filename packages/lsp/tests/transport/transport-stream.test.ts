@@ -45,6 +45,8 @@ describe('ByteStreamLspTransport', () => {
     // A subscriber that comes too late is still told.
     transport.onClose(reason => reasons.push(reason?.message ?? null));
     expect(reasons).toEqual(['worker terminated', 'worker terminated']);
+    // The output stream is the caller's: the lock goes with the read loop.
+    expect(() => output.getReader()).not.toThrow();
   });
 
   it('reports a clean end of the output stream as the connection gone too, without an error', async () => {
@@ -58,6 +60,7 @@ describe('ByteStreamLspTransport', () => {
     transport.onClose(reason => reasons.push(reason?.message ?? null));
     await tick();
     expect(reasons).toEqual([null]);
+    expect(() => output.getReader()).not.toThrow();
   });
 
   it('reports a failed write: nothing reaches the peer any more', async () => {

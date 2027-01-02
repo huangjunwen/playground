@@ -62,6 +62,8 @@ export class ByteStreamLspTransport implements LspTransport {
       }
     } catch (e) {
       reason = e instanceof Error ? e : new Error(String(e));
+    } finally {
+      this.outputReader.releaseLock();
     }
     this.close(reason);
   }
